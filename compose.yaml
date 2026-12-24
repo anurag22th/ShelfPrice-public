@@ -1,0 +1,78 @@
+name: shelfprice
+
+services:
+  # One-off runs. Same image and user as Airflow, so both can rewrite the tables.
+  spark:
+    image: shelfprice
+    build:
+      context: ./docker
+      dockerfile: airflow.Dockerfile
+    entrypoint: []
+    environment:
+      PYTHONPATH: /app
+    volumes:
+      - .:/app
+    working_dir: /app
+    mem_limit: 3g
+    command: python -m spark.pipeline
+
+  postgres:
+    image: postgres:16-alpine
+    environment:  # only reachable inside Docker, no port is published
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+    mem_limit: 256m
+    restart: unless-stopped
+
+  airflow:
+    image: shelfprice
+    build:
+      context: ./docker
+      dockerfile: airflow.Dockerfile
+    command: standalone
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: "2"
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /app/dags
+      PYTHONPATH: /app
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - .:/app
+    mem_limit: 4g
+    restart: unless-stopped
+
+  # Reads the marts tables only, so the data folder is mounted read-only.
+  dashboard:
+    image: shelfprice-dashboard
+    build:
+      context: ./docker
+      dockerfile: dashboard.Dockerfile
+    command: streamlit run dashboard/app.py --server.address=0.0.0.0 --browser.gatherUsageStats=false
+    volumes:
+      - ./dashboard:/app/dashboard:ro
+      - ./data:/app/data:ro
+      - ./config:/app/config  # the Add a book form writes books.csv
+    working_dir: /app
+    ports:
+      - "127.0.0.1:8501:8501"
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  airflow-db:
